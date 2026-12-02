@@ -1,0 +1,13 @@
+# Only what the page loads is published. Notes, check folders and tool settings stay out.
+/*
+!/.gitignore
+!/.nojekyll
+!/README.md
+!/index.html
+!/share.jpg
+!/assets/
+/assets/*
+!/assets/site.css
+!/assets/site.js
+!/assets/img/
+.DS_Store
