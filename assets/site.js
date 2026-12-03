@@ -11,6 +11,15 @@
   addEventListener('scroll', onScroll, { passive: true });
   onScroll();
 
+  /* ---------- while the page scrolls, trays don't lean out or load photos under the pointer ---------- */
+  const root = document.documentElement;
+  let scrollQuiet = 0;
+  addEventListener('scroll', () => {
+    if (!root.classList.contains('is-scrolling')) root.classList.add('is-scrolling');
+    clearTimeout(scrollQuiet);
+    scrollQuiet = setTimeout(() => root.classList.remove('is-scrolling'), 140);
+  }, { passive: true });
+
   /* ---------- the rack: pull a tray ---------- */
   const rack = $('[data-rack]');
   if (rack) {
@@ -49,9 +58,25 @@
     };
     trays.filter(t => t.classList.contains('is-open')).forEach(loadFull);
     const reach = e => { const t = e.target.closest && e.target.closest('.tray'); if (t) loadFull(t); };
-    rack.addEventListener('pointerover', reach, { passive: true });
+    /* a pointer that rests on a tray (not one passing over while the page scrolls) loads its photo */
+    let dwell = 0;
+    rack.addEventListener('pointerover', e => {
+      clearTimeout(dwell);
+      const t = e.target.closest && e.target.closest('.tray');
+      if (t && !root.classList.contains('is-scrolling')) dwell = setTimeout(() => loadFull(t), 90);
+    }, { passive: true });
+    rack.addEventListener('pointerout', () => clearTimeout(dwell), { passive: true });
     rack.addEventListener('focusin', reach);
     rack.addEventListener('pointerdown', reach, { passive: true });
+    /* trays the eye rests on load their photo once the page has been still a moment, so a tap opens at once */
+    if ('IntersectionObserver' in window) {
+      const waits = new Map();
+      const still = new IntersectionObserver(entries => entries.forEach(en => {
+        clearTimeout(waits.get(en.target));
+        if (en.isIntersecting) waits.set(en.target, setTimeout(() => { loadFull(en.target); still.unobserve(en.target); }, 800));
+      }), { threshold: 0.6 });
+      trays.forEach(t => still.observe(t));
+    }
 
     const pullX = () => parseFloat(getComputedStyle(rack).getPropertyValue('--pull')) || 0;
     const navH = () => (head ? head.getBoundingClientRect().height : 0);
@@ -67,38 +92,55 @@
       if (!bar || !bar.classList.contains('is-on')) return 0;
       return bar.getBoundingClientRect().height + 20;
     };
-    const ensureVisible = t => {
+    /* how far the page must move so the whole open tray shows, worked out before it opens */
+    const revealFor = t => {
       const r = t.getBoundingClientRect();
-      const top = navH() + 14;
-      const bottom = innerHeight - 14 - barH();
-      let delta = 0;
-      if (r.bottom > bottom) delta = Math.min(r.bottom - bottom, r.top - top);
-      else if (r.top < top) delta = r.top - top;
-      if (Math.abs(delta) > 2) window.scrollBy({ top: delta, behavior: reduced() ? 'auto' : 'smooth' });
+      const box = t.querySelector('.tray__photo');
+      const full = t.querySelector('.tray__full');
+      const grow = full ? Math.max(0, full.offsetHeight - box.offsetHeight) : 0;
+      const finalH = r.height + grow + t.querySelector('.more').scrollHeight;
+      const minTop = navH() + 14;
+      const maxBottom = innerHeight - 14 - barH();
+      let target = r.top;
+      if (r.top + finalH > maxBottom) target = Math.max(minTop, maxBottom - finalH);
+      if (r.top < minTop) target = minTop;
+      return r.top - target;
+    };
+
+    /* the drawer curve, cubic-bezier(.32, .72, 0, 1), so the page moves on the same curve as the tray */
+    const curve = (() => {
+      const bx = s => 3 * 0.32 * s * (1 - s) * (1 - s) + s * s * s;
+      const by = s => 3 * 0.72 * s * (1 - s) * (1 - s) + 3 * s * s * (1 - s) + s * s * s;
+      return x => { let lo = 0, hi = 1; for (let i = 0; i < 22; i++) { const m = (lo + hi) / 2; if (bx(m) < x) lo = m; else hi = m; } return by((lo + hi) / 2); };
+    })();
+    /* one motion: the tapped tray stays under the hand while a tray above folds shut, and the page glides
+       just enough to show the prices, in step with the unroll; any scroll of the user's own stops it */
+    let anchorRun = 0;
+    const stopAnchor = () => { anchorRun++; };
+    ['wheel', 'touchstart', 'keydown'].forEach(type => addEventListener(type, stopAnchor, { passive: true }));
+    const anchor = (t, reveal) => {
+      const run = ++anchorRun;
+      const top0 = t.getBoundingClientRect().top;
+      const dur = reduced() ? 0 : 520;
+      const t0 = performance.now();
+      const step = now => {
+        if (run !== anchorRun) return;
+        const p = dur ? Math.min(1, (now - t0) / dur) : 1;
+        const diff = t.getBoundingClientRect().top - (top0 - reveal * curve(p));
+        if (Math.abs(diff) > 0.5) window.scrollBy(0, diff);
+        if (p < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
     };
 
     const openTray = t => {
       if (open === t) return;
       loadFull(t);
-      const prev = open;
-      if (prev) {
-        const prevIsAbove = prev.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING;
-        if (prevIsAbove) {
-          /* the tray above slides home at once and the page holds the new tray where the hand is */
-          const before = t.getBoundingClientRect().top;
-          prev.classList.add('is-instant');
-          setState(prev, false);
-          void prev.offsetHeight;
-          const after = t.getBoundingClientRect().top;
-          if (Math.abs(after - before) > 1) window.scrollBy(0, after - before);
-          requestAnimationFrame(() => requestAnimationFrame(() => prev.classList.remove('is-instant')));
-        } else {
-          setState(prev, false);
-        }
-      }
+      const reveal = revealFor(t);
+      if (open) setState(open, false);
       setState(t, true);
       open = t;
-      setTimeout(() => ensureVisible(t), reduced() ? 0 : 380);
+      anchor(t, reveal);
     };
     const closeTray = t => {
       if (!t) return;
@@ -208,6 +250,36 @@
       if (next) { e.preventDefault(); next.focus(); }
     });
     addEventListener('pageshow', () => trays.forEach(t => t.querySelector('.tray__pull').setAttribute('aria-expanded', String(t.classList.contains('is-open')))));
+  }
+
+  /* ---------- the lead column stays where it rests while the rack scrolls past ---------- */
+  const lead = $('.lead');
+  const menuBlock = $('.menu');
+  if (lead && menuBlock) {
+    const twoCols = matchMedia('(min-width: 640px)');
+    let fitting = false;
+    const fitLead = () => {
+      if (fitting) return;
+      fitting = true;
+      if (!twoCols.matches) {
+        lead.style.removeProperty('--lead-top');
+        lead.classList.remove('is-tight');
+      } else {
+        /* its resting place in the page; pinned there it never moves */
+        const rest = menuBlock.getBoundingClientRect().top + scrollY + parseFloat(getComputedStyle(menuBlock).paddingTop);
+        const room = innerHeight - rest - 12;
+        lead.classList.remove('is-tight');
+        let h = lead.offsetHeight;
+        if (h > room) { lead.classList.add('is-tight'); h = lead.offsetHeight; }
+        /* still too tall: it rides up until its last line shows, then holds */
+        lead.style.setProperty('--lead-top', Math.round(h <= room ? rest : Math.min(rest, innerHeight - h - 12)) + 'px');
+      }
+      fitting = false;
+    };
+    fitLead();
+    addEventListener('resize', () => requestAnimationFrame(fitLead));
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitLead);
+    if ('ResizeObserver' in window) new ResizeObserver(() => requestAnimationFrame(fitLead)).observe(lead);
   }
 
   /* ---------- the red LED clock over the case, and what it says ---------- */
